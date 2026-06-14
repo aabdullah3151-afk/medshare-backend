@@ -17,20 +17,9 @@ const {
 const { verifyToken, authorizeRole } = require("../middleware/authMiddleware");
 
 // ================= MULTER SETUP =================
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, "uploads/");
-  },
-  filename: function (req, file, cb) {
-    const uniqueName =
-      Date.now() +
-      "-" +
-      Math.round(Math.random() * 1e9) +
-      path.extname(file.originalname);
-
-    cb(null, uniqueName);
-  },
-});
+// Important: use memoryStorage on Render so uploaded images are not saved
+// to Render's temporary filesystem. createDonation uploads the buffer to Cloudinary.
+const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
   const allowedMimeTypes = [
@@ -41,7 +30,7 @@ const fileFilter = (req, file, cb) => {
     "application/octet-stream",
   ];
 
-  const ext = path.extname(file.originalname).toLowerCase();
+  const ext = path.extname(file.originalname || "").toLowerCase();
   const allowedExt = [".jpg", ".jpeg", ".png", ".webp"];
 
   if (allowedMimeTypes.includes(file.mimetype) || allowedExt.includes(ext)) {
@@ -54,9 +43,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: {
-    fileSize: 10 * 1024 * 1024,
-  },
+  limits: { fileSize: 10 * 1024 * 1024 },
 });
 
 // ================= AI SCAN =================
@@ -77,7 +64,6 @@ router.get(
 );
 
 // ================= PHARMACY UPDATE DONATION DATA =================
-// الصيدلية تقدر تعدل بيانات التبرع اللي تابع لها فقط
 router.put(
   "/pharmacy/:id",
   verifyToken,

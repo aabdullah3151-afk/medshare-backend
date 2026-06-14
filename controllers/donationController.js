@@ -1,6 +1,20 @@
 const Donation = require("../models/Donation");
 const Notification = require("../models/Notification");
 const Tesseract = require("tesseract.js");
+const uploadBufferToCloudinary = require("../utils/uploadToCloudinary");
+
+// ================= HELPERS =================
+function getCloudinaryReady() {
+  return Boolean(
+    process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+  );
+}
+
+function normalizeText(value) {
+  return value ? value.toString().trim() : "";
+}
 
 // ================= CREATE DONATION =================
 exports.createDonation = async (req, res) => {
@@ -19,32 +33,54 @@ exports.createDonation = async (req, res) => {
       accuracy,
     } = req.body;
 
-    if (!medicineName || !pharmacyId) {
+    if (!pharmacyId) {
       return res.status(400).json({
-        message: "اسم الدواء واختيار الصيدلية مطلوبين",
+        message: "اختيار الصيدلية مطلوب",
       });
     }
 
+    let imageUrl = "";
+
+    if (req.file) {
+      if (!getCloudinaryReady()) {
+        return res.status(500).json({
+          message:
+            "Cloudinary غير متوصل. تأكد من CLOUDINARY_CLOUD_NAME و CLOUDINARY_API_KEY و CLOUDINARY_API_SECRET في Render Environment.",
+        });
+      }
+
+      const uploadedImage = await uploadBufferToCloudinary(
+        req.file.buffer,
+        "medshare/medicines"
+      );
+
+      imageUrl = uploadedImage.secure_url;
+    }
+
+    const safeMedicineName = normalizeText(medicineName) || "دواء غير محدد";
+
     const donation = await Donation.create({
       donorId: req.user.id,
-      medicineName,
+      medicineName: safeMedicineName,
       quantity: quantity ? Number(quantity) : 1,
-      expiryDate: expiryDate || "",
+      expiryDate: normalizeText(expiryDate),
       pharmacyId,
-      dosage: dosage || "",
-      activeIngredient: activeIngredient || "",
-      manufacturer: manufacturer || "",
-      batchNumber: batchNumber || "",
-      condition: condition || "unopened",
-      notes: notes || "",
+      dosage: normalizeText(dosage),
+      activeIngredient: normalizeText(activeIngredient),
+      manufacturer: normalizeText(manufacturer),
+      batchNumber: normalizeText(batchNumber),
+      condition: ["opened", "unopened"].includes(condition)
+        ? condition
+        : "unopened",
+      notes: normalizeText(notes),
       accuracy: accuracy ? Number(accuracy) : 0,
       status: "pending",
-      image: req.file ? `/uploads/${req.file.filename}` : "",
+      image: imageUrl,
     });
 
     await Notification.create({
       recipient: pharmacyId,
-      message: `وصل تبرع جديد بدواء ${medicineName}`,
+      message: `وصل تبرع جديد بدواء ${safeMedicineName}`,
       type: "donation",
       isRead: false,
     });
@@ -196,7 +232,9 @@ exports.scanMedicineImage = async (req, res) => {
       });
     }
 
-    const result = await Tesseract.recognize(req.file.path, "eng+ara", {
+    // Tesseract can read from the file buffer directly.
+    // This avoids writing temporary scan images to Render's filesystem.
+    const result = await Tesseract.recognize(req.file.buffer, "eng+ara", {
       tessedit_pageseg_mode: "6",
       preserve_interword_spaces: "1",
     });
@@ -220,10 +258,7 @@ exports.scanMedicineImage = async (req, res) => {
     const dosageMatch = cleanedText.match(
       /\b\d+(\.\d+)?\s?(mg|ml|g|mcg|iu|%)\b/i
     );
-
-    const dosage = dosageMatch
-      ? dosageMatch[0].replace(/\s+/g, "")
-      : "";
+    const dosage = dosageMatch ? dosageMatch[0].replace(/\s+/g, "") : "";
 
     // ================= EXPIRY DATE =================
     const expiryMatch =
@@ -255,7 +290,6 @@ exports.scanMedicineImage = async (req, res) => {
     ];
 
     let manufacturer = "";
-
     for (const company of companiesMap) {
       if (company.keys.some((key) => cleanedText.includes(key))) {
         manufacturer = company.value;
@@ -349,75 +383,40 @@ exports.scanMedicineImage = async (req, res) => {
 
     const activeIngredientsDb = [
       {
-        keys: ["diclofenac potassium", "diclofenac pot", "diclofenac k"],
+        keys: [
+          "diclofenac potassium",
+          "diclofenac pot",
+          "diclofenac k",
+          "diclofenac kal",
+          "diclofenac. kal",
+        ],
         value: "Diclofenac Potassium",
       },
       {
         keys: ["diclofenac sodium", "diclofenac na"],
         value: "Diclofenac Sodium",
       },
-      {
-        keys: ["paracetamol", "acetaminophen"],
-        value: "Paracetamol",
-      },
-      {
-        keys: ["ibuprofen"],
-        value: "Ibuprofen",
-      },
-      {
-        keys: ["amoxicillin", "amoxycillin"],
-        value: "Amoxicillin",
-      },
-      {
-        keys: ["clavulanic acid", "clavulanate"],
-        value: "Clavulanic Acid",
-      },
-      {
-        keys: ["metronidazole"],
-        value: "Metronidazole",
-      },
-      {
-        keys: ["cetirizine"],
-        value: "Cetirizine",
-      },
-      {
-        keys: ["loratadine"],
-        value: "Loratadine",
-      },
-      {
-        keys: ["bisoprolol"],
-        value: "Bisoprolol",
-      },
-      {
-        keys: ["metformin"],
-        value: "Metformin",
-      },
-      {
-        keys: ["atorvastatin"],
-        value: "Atorvastatin",
-      },
-      {
-        keys: ["omeprazole"],
-        value: "Omeprazole",
-      },
-      {
-        keys: ["esomeprazole"],
-        value: "Esomeprazole",
-      },
-      {
-        keys: ["furosemide"],
-        value: "Furosemide",
-      },
-      {
-        keys: ["acetylsalicylic acid"],
-        value: "Acetylsalicylic Acid",
-      },
+      { keys: ["diclofenac"], value: "Diclofenac" },
+      { keys: ["paracetamol", "acetaminophen"], value: "Paracetamol" },
+      { keys: ["ibuprofen"], value: "Ibuprofen" },
+      { keys: ["amoxicillin", "amoxycillin"], value: "Amoxicillin" },
+      { keys: ["clavulanic acid", "clavulanate"], value: "Clavulanic Acid" },
+      { keys: ["metronidazole"], value: "Metronidazole" },
+      { keys: ["cetirizine"], value: "Cetirizine" },
+      { keys: ["loratadine"], value: "Loratadine" },
+      { keys: ["bisoprolol"], value: "Bisoprolol" },
+      { keys: ["metformin"], value: "Metformin" },
+      { keys: ["atorvastatin"], value: "Atorvastatin" },
+      { keys: ["omeprazole"], value: "Omeprazole" },
+      { keys: ["esomeprazole"], value: "Esomeprazole" },
+      { keys: ["furosemide"], value: "Furosemide" },
+      { keys: ["acetylsalicylic acid"], value: "Acetylsalicylic Acid" },
     ];
 
     let medicineName = "";
     let activeIngredient = "";
 
-    // 1) معرفة اسم الدواء من قاعدة الأدوية
+    // 1) Detect medicine name from known medicines.
     for (const med of medicinesDb) {
       if (med.names.some((name) => cleanedText.includes(name))) {
         medicineName = med.medicineName;
@@ -426,7 +425,7 @@ exports.scanMedicineImage = async (req, res) => {
       }
     }
 
-    // 2) لو المادة الفعالة مكتوبة على العلبة، خدها حتى لو اسم الدواء اتعرف
+    // 2) Detect active ingredient directly from the image text.
     for (const item of activeIngredientsDb) {
       if (item.keys.some((key) => cleanedText.includes(key))) {
         activeIngredient = item.value;
@@ -434,13 +433,13 @@ exports.scanMedicineImage = async (req, res) => {
       }
     }
 
-    // 3) لو لسه المادة الفعالة فاضية واسم الدواء معروف من قاعدة الأدوية
+    // 3) If still empty and medicine known, use medicine database.
     if (!activeIngredient && medicineName) {
       const found = medicinesDb.find((item) => item.medicineName === medicineName);
       if (found) activeIngredient = found.activeIngredient;
     }
 
-    // 4) fallback لاستخراج اسم الدواء لو مش موجود في القاعدة
+    // 4) Fallback medicine name from visible text.
     if (!medicineName) {
       const badWords = [
         "novartis",
@@ -477,14 +476,15 @@ exports.scanMedicineImage = async (req, res) => {
       medicineName =
         lines.find((line) => {
           const lower = line.toLowerCase();
-
           const hasBadWord = badWords.some((word) => lower.includes(word));
           const isCompany = companiesMap.some((company) =>
             company.keys.some((key) => lower.includes(key))
           );
           const isNumbers = /^[\d\s\-\/:.]+$/.test(line);
           const hasLetters = /[a-zA-Z]{3,}/.test(line);
-          const isDosage = /\b\d+(\.\d+)?\s?(mg|ml|g|mcg|iu|%)\b/i.test(line);
+          const isDosage = /\b\d+(\.\d+)?\s?(mg|ml|g|mcg|iu|%)\b/i.test(
+            line
+          );
           const tooLong = line.length > 35;
 
           return (
@@ -552,7 +552,6 @@ exports.updateDonationByPharmacy = async (req, res) => {
           message: "اسم الدواء مطلوب",
         });
       }
-
       donation.medicineName = medicineName.toString().trim();
     }
 
@@ -566,13 +565,11 @@ exports.updateDonationByPharmacy = async (req, res) => {
 
     if (quantity !== undefined) {
       const parsedQuantity = Number(quantity);
-
       if (!Number.isFinite(parsedQuantity) || parsedQuantity < 1) {
         return res.status(400).json({
           message: "الكمية يجب أن تكون رقم أكبر من صفر",
         });
       }
-
       donation.quantity = parsedQuantity;
     }
 
@@ -594,7 +591,6 @@ exports.updateDonationByPharmacy = async (req, res) => {
           message: "حالة الدواء يجب أن تكون opened أو unopened",
         });
       }
-
       donation.condition = condition;
     }
 
@@ -603,7 +599,6 @@ exports.updateDonationByPharmacy = async (req, res) => {
     }
 
     await donation.save();
-
     await donation.populate("donorId", "name email phone");
     await donation.populate("pharmacyId", "name email phone address");
 
